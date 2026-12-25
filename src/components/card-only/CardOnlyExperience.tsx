@@ -35,6 +35,7 @@ const MUSIC_PLAYBACK_RATES: Record<MusicTrack, number> = {
   tree: 1,
 };
 const MUSIC_CROSSFADE_MS = 720;
+const MUSIC_VOLUME = 0.26;
 
 const GIFT_SCENES: Record<GiftScene, { title: string; hint: string; src: string }> = {
   globe: { title: "冬日水晶球", hint: "点击打开", src: "/gifts/christmas-globe.html" },
@@ -62,8 +63,70 @@ export function CardOnlyExperience() {
   const cardSettledRef = useRef(false);
   const musicRefs = useRef<Record<MusicTrack, HTMLAudioElement | null>>({ letter: null, globe: null, tree: null });
 
+  // Warm the card code and its artwork while the envelope is being viewed.
+  // Lightweight module/image work starts immediately; heavier relief downloads
+  // wait for a short idle window so the envelope keeps its first frame smooth.
+  useEffect(() => {
+    let cancelled = false;
+    // Fetch and parse the card scene immediately. Dynamic imports are fetched
+    // without blocking the first envelope paint, and starting them here gives
+    // a phone the whole envelope animation to finish the network work.
+    void loadCardScene().catch(() => undefined);
+    void import("@/lib/cardBakes")
+      .then(({ loadCoverImage }) => loadCoverImage(CARD_ASSETS[TEMPLATE].coverSrc))
+      .catch(() => undefined);
+
+    const preloadHeavyArtwork = () => {
+      if (cancelled) return;
+      void import("@/lib/ensureSurfaces")
+        .then(({ ensureSurfaces }) => ensureSurfaces(TEMPLATE))
+        .catch(() => undefined);
+    };
+    const browser = window as Window & {
+      requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (browser.requestIdleCallback) {
+      const idleId = browser.requestIdleCallback(preloadHeavyArtwork, { timeout: 800 });
+      return () => {
+        cancelled = true;
+        browser.cancelIdleCallback?.(idleId);
+      };
+    }
+    const timer = window.setTimeout(preloadHeavyArtwork, 320);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
+
   // Mobile browsers only grant audio playback to a real user gesture. Retry
   // the currently selected track on the next touch while a scene is settling.
+  const startAudio = useCallback((audio: HTMLAudioElement, reset = false) => {
+    // Metadata-only preload is intentional for the first page load. Once a
+    // track is selected, promote it to auto so mobile Safari begins fetching
+    // the actual audio instead of waiting for another scene change.
+    audio.preload = "auto";
+    if (reset) {
+      try {
+        audio.currentTime = 0;
+      } catch {
+        // A media element can reject seeking before its metadata arrives.
+      }
+    }
+    return audio.play().catch(() => {
+      // Some mobile browsers need an explicit load after a metadata-only
+      // element is promoted to auto. Retry immediately while the same user
+      // activation is still valid.
+      try {
+        audio.load();
+      } catch {
+        // Keep the original play error below if load is unavailable.
+      }
+      return audio.play();
+    });
+  }, []);
+
   const resumeSelectedMusic = useCallback(() => {
     if (musicMutedRef.current) return;
     // On the envelope there is no selected scene yet. Use the letter track as
@@ -73,8 +136,8 @@ export function CardOnlyExperience() {
     const target = track ? musicRefs.current[track] : null;
     if (!target || !target.paused) return;
     target.volume = Math.max(target.volume, 0.001);
-    void target.play().catch(() => undefined);
-  }, []);
+    void startAudio(target).catch(() => undefined);
+  }, [startAudio]);
 
   const fadeMusicTo = useCallback((track: MusicTrack | null) => {
     if (musicFadeFrame.current !== null) window.cancelAnimationFrame(musicFadeFrame.current);
@@ -82,37 +145,59 @@ export function CardOnlyExperience() {
     musicTransitionRef.current = transition;
     const entries = Object.entries(musicRefs.current) as [MusicTrack, HTMLAudioElement | null][];
     const target = track ? musicRefs.current[track] : null;
-    if (target && target.paused) {
-      target.currentTime = 0;
-      target.volume = 0;
-      void target.play().catch(() => undefined);
-    }
     const initial = new Map(entries.filter((entry): entry is [MusicTrack, HTMLAudioElement] => entry[1] !== null).map(([, audio]) => [audio, audio.volume]));
-    const startedAt = performance.now();
-    const tick = (now: number) => {
-      // A newer scene selection owns the mixer. An older RAF must never be
-      // allowed to pause or restore volume on the newly selected track.
-      if (musicTransitionRef.current !== transition) return;
-      const progress = Math.min(1, (now - startedAt) / MUSIC_CROSSFADE_MS);
-      for (const [, audio] of entries) {
-        if (!audio) continue;
-        const start = initial.get(audio) ?? 0;
-        audio.volume = audio === target ? start + (0.26 - start) * progress : start * (1 - progress);
-      }
-      if (progress < 1) {
-        musicFadeFrame.current = window.requestAnimationFrame(tick);
+    const beginFade = () => {
+      // A newer scene selection owns the mixer. An older play promise must not
+      // start a stale fade after the reader has already chosen another gift.
+      if (musicTransitionRef.current !== transition) {
+        if (target && selectedMusicRef.current !== track) {
+          target.pause();
+          target.volume = 0;
+        }
         return;
       }
-      for (const [, audio] of entries) {
-        if (!audio || audio === target) continue;
-        audio.pause();
-        audio.volume = 0;
-      }
-      if (target) target.volume = 0.26;
-      musicFadeFrame.current = null;
+      const startedAt = performance.now();
+      const tick = (now: number) => {
+        if (musicTransitionRef.current !== transition) return;
+        const progress = Math.min(1, (now - startedAt) / MUSIC_CROSSFADE_MS);
+        for (const [, audio] of entries) {
+          if (!audio) continue;
+          const start = initial.get(audio) ?? 0;
+          audio.volume = audio === target ? start + (MUSIC_VOLUME - start) * progress : start * (1 - progress);
+        }
+        if (progress < 1) {
+          musicFadeFrame.current = window.requestAnimationFrame(tick);
+          return;
+        }
+        for (const [, audio] of entries) {
+          if (!audio || audio === target) continue;
+          audio.pause();
+          audio.volume = 0;
+        }
+        if (target) target.volume = MUSIC_VOLUME;
+        musicFadeFrame.current = null;
+      };
+      musicFadeFrame.current = window.requestAnimationFrame(tick);
     };
-    musicFadeFrame.current = window.requestAnimationFrame(tick);
-  }, []);
+    if (!target || !target.paused) {
+      beginFade();
+      return;
+    }
+
+    target.volume = 0;
+    initial.set(target, 0);
+    void startAudio(target, true)
+      .then(beginFade)
+      .catch(() => {
+        // Keep the previous song audible if the new file is still blocked by
+        // the browser. The next real touch retries the selected track.
+        if (musicTransitionRef.current !== transition) return;
+        target.volume = 0;
+        for (const [, audio] of entries) {
+          if (audio && audio !== target && !audio.paused) audio.volume = MUSIC_VOLUME;
+        }
+      });
+  }, [startAudio]);
 
   const selectMusic = useCallback((track: MusicTrack | null) => {
     selectedMusicRef.current = track;
@@ -295,6 +380,7 @@ export function CardOnlyExperience() {
             envelopeColor="ivory"
             seal={{ color: "red", stamp: "star" }}
             coverSrc={CARD_ASSETS[TEMPLATE].coverSrc}
+            templateId={TEMPLATE}
             paper="cold-press"
             onBreak={() => {
               // The seal break is a genuine touch event, so it is the most

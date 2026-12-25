@@ -11,7 +11,17 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="zh-CN">
-      <body>{children}</body>
+      <head>
+        <link
+          rel="preload"
+          as="image"
+          href={publicAsset("/assets/cards/forest-letter/cover.webp")}
+          fetchPriority="high"
+        />
+      </head>
+      <body>
+        {children}
+      </body>
     </html>
   );
 }

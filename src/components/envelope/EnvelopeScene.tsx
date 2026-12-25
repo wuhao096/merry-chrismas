@@ -15,6 +15,7 @@ import { OPEN_TIMELINE_S, openPose, SEAL_TIMELINE_S, sealPose, type EnvelopePose
 import { buildWaxSeal, WAX_SCALE } from "@/lib/envelope/waxSeal";
 import { WAX_OUTLINE_MAX } from "@/lib/envelope/waxHeight";
 import type { EnvelopeColor, PaperStock, Seal } from "@/lib/letter/model";
+import type { CardTemplateId } from "@/lib/types";
 import {
   addStudioEnvironment,
   addStudioLights,
@@ -36,6 +37,8 @@ interface Props {
   coverSrc: string;
   /** The card's stock, for its edges. */
   paper?: PaperStock;
+  /** Active card id, allowing the envelope to reuse its prebaked cover relief. */
+  templateId?: CardTemplateId;
   /** "12月24日": shown under an envelope still in transit. */
   deliverLabel?: string | null;
   /** Sender came back to an envelope already sealed: show it shut, no replay. */
@@ -70,7 +73,7 @@ function isSmallScreen(): boolean {
 }
 
 /** The closed card as the envelope scene shows it: the cover with its relief, paper edges. */
-function buildCard(coverSrc: string, paper: PaperStock) {
+function buildCard(coverSrc: string, paper: PaperStock, templateId?: CardTemplateId) {
   const edge = new THREE.MeshStandardMaterial({ color: new THREE.Color(0xe6ddd1).multiply(new THREE.Color(PAPER_STOCKS[paper].tint)), roughness: 0.9 });
   const cover = new THREE.MeshStandardMaterial({ roughness: 0.8, metalness: 0.02 });
   const geometry = new THREE.BoxGeometry(CARD_W, CARD_H, CARD_DEPTH);
@@ -86,22 +89,55 @@ function buildCard(coverSrc: string, paper: PaperStock) {
   mesh.add(shadow);
   const owned: { dispose(): void }[] = [edge, cover, geometry, shadowTex, shadowMat, shadowGeo];
   const img = new Image();
+  // The envelope is the first scene, so ask the browser to decode its cover
+  // asynchronously at high priority. This keeps the first Three.js frame from
+  // waiting on a synchronous image decode while still showing the artwork as
+  // soon as it is available.
+  img.decoding = "async";
+  img.fetchPriority = "high";
   let cancelled = false;
   let ready = false;
+  let stopCoverBake: (() => void) | null = null;
   img.onload = () => {
     if (cancelled) return;
     const map = new THREE.Texture(img);
     map.colorSpace = THREE.SRGBColorSpace;
     map.anisotropy = 8;
     map.needsUpdate = true;
-    // Same key as the card scene, which has usually baked this cover a moment ago.
-    const baked = cachedSurface(`${coverSrc}|1`, () => buildSurface(img, 1));
-    const normal = new THREE.CanvasTexture(baked.normal);
-    const surface = new THREE.CanvasTexture(baked.surface);
-    Object.assign(cover, { map, normalMap: normal, metalnessMap: surface, roughnessMap: surface, metalness: 1, roughness: 1 });
+    // Show the flat cover as soon as the image decodes. The old path baked a
+    // full relief map synchronously here, blocking the first envelope frame.
+    // The active card's prebaked cover is applied when it arrives in the idle
+    // cache, so the relief still appears without delaying the scene.
+    Object.assign(cover, { map, metalness: 0.02, roughness: 0.8 });
     cover.needsUpdate = true;
-    owned.push(map, normal, surface);
+    owned.push(map);
     ready = true;
+    if (templateId) {
+      // Keep the heavier bake helpers out of the first route chunk. CardOnly
+      // preloads this pair during idle time; the envelope can still show its
+      // flat cover immediately if the import is not ready yet.
+      void Promise.all([import("@/lib/cardBakes"), import("@/lib/ensureSurfaces")]).then(([bakes, surfaces]) => {
+        if (cancelled) return;
+        stopCoverBake = bakes.whenCoverBaked(templateId, (baked) => {
+          if (cancelled) return;
+          const normal = new THREE.CanvasTexture(baked.normal);
+          const surface = new THREE.CanvasTexture(baked.surface);
+          Object.assign(cover, { normalMap: normal, metalnessMap: surface, roughnessMap: surface, metalness: 1, roughness: 1 });
+          cover.needsUpdate = true;
+          owned.push(normal, surface);
+        });
+        void surfaces.ensureSurfaces(templateId);
+      }).catch(() => undefined);
+    } else {
+      // Keep the generic envelope preview path working for callers that do not
+      // provide a card id.
+      const baked = cachedSurface(`${coverSrc}|1`, () => buildSurface(img, 1));
+      const normal = new THREE.CanvasTexture(baked.normal);
+      const surface = new THREE.CanvasTexture(baked.surface);
+      Object.assign(cover, { normalMap: normal, metalnessMap: surface, roughnessMap: surface, metalness: 1, roughness: 1 });
+      cover.needsUpdate = true;
+      owned.push(normal, surface);
+    }
   };
   img.src = coverSrc;
   return {
@@ -114,6 +150,7 @@ function buildCard(coverSrc: string, paper: PaperStock) {
     },
     dispose() {
       cancelled = true;
+      stopCoverBake?.();
       for (const o of owned) o.dispose();
     },
   };
@@ -124,7 +161,7 @@ function buildCard(coverSrc: string, paper: PaperStock) {
  * card drops into a paper envelope, the flap bends shut, the sender presses
  * the wax; the recipient breaks it and the card slides back out.
  */
-export function EnvelopeScene({ mode, envelopeColor, seal, coverSrc, paper = "cold-press", deliverLabel = null, startSealed = false, onSealed, onBreak, onOpened, onFirstFrame }: Props) {
+export function EnvelopeScene({ mode, envelopeColor, seal, coverSrc, paper = "cold-press", templateId, deliverLabel = null, startSealed = false, onSealed, onBreak, onOpened, onFirstFrame }: Props) {
   const host = useRef<HTMLDivElement | null>(null);
   const press = useRef<(kind: "down" | "up") => void>(() => {});
   const sealHit = useRef<{ x: number; y: number; r: number } | null>(null);
@@ -167,7 +204,7 @@ export function EnvelopeScene({ mode, envelopeColor, seal, coverSrc, paper = "co
       envelope.group.add(wax.group);
       return wax;
     };
-    const card = buildCard(coverSrc, paper);
+    const card = buildCard(coverSrc, paper, templateId);
     scene.add(card.mesh);
 
     let stage = fitStage(CARD_W, CARD_H, FOV, 1, 0);
@@ -350,7 +387,7 @@ export function EnvelopeScene({ mode, envelopeColor, seal, coverSrc, paper = "co
       renderer.domElement.remove();
       press.current = () => {};
     };
-  }, [mode, envelopeColor, seal, coverSrc, paper, deliverLabel]);
+  }, [mode, envelopeColor, seal, coverSrc, paper, templateId, deliverLabel]);
 
   return (
     <div
