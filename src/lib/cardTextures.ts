@@ -314,47 +314,51 @@ export function createInsideRightSheetCanvas(
   }
   addPaperGrain(ctx, w, h, tpl.insideTint);
 
-  ctx.strokeStyle = "rgba(150, 134, 118, 0.14)";
-  ctx.lineWidth = 2;
-  ctx.strokeRect(18, 18, w - 36, h - 36);
+  // A quiet white insert keeps the ink readable when the page is viewed on a
+  // small, bright phone screen. The border remains subtle in the 3D scene.
+  ctx.fillStyle = "rgba(255, 255, 255, 0.86)";
+  ctx.fillRect(34, 34, w - 68, h - 68);
+  ctx.strokeStyle = "rgba(132, 108, 78, 0.24)";
+  ctx.lineWidth = 2.5;
+  ctx.strokeRect(34, 34, w - 68, h - 68);
 
   const displayMessage = message.trim() || tpl.defaultMessage;
   const paragraphs = displayMessage.split(/\n\s*\n/).map((part) => part.trim()).filter(Boolean);
-  const maxTextWidth = w - 144;
-  const left = 72;
+  const maxTextWidth = w - 156;
+  const left = 78;
   const greeting = paragraphs[0] && /^dear\s+.+[,?]?$/i.test(paragraphs[0]) ? paragraphs.shift() : null;
   const title = greeting && paragraphs[0] && [...paragraphs[0]].length <= 10 ? paragraphs.shift() : null;
-  let y = 124;
-  ctx.fillStyle = "#625D54";
+  let y = 118;
+  ctx.fillStyle = "#2f2b25";
   ctx.textBaseline = "middle";
   ctx.textAlign = "left";
 
   if (greeting) {
-    ctx.font = "500 30px " + fontFamily;
+    ctx.font = "700 42px " + fontFamily;
     for (const line of wrapTextLines(ctx, greeting, maxTextWidth).slice(0, 2)) {
       ctx.fillText(line, left, y);
-      y += 48;
+      y += 56;
     }
-    y += 42;
+    y += 34;
   }
 
   if (title) {
-    ctx.font = "500 42px " + fontFamily;
+    ctx.font = "800 52px " + fontFamily;
     ctx.fillText(title, left, y);
-    y += 78;
+    y += 72;
   }
 
-  ctx.font = "500 32px " + fontFamily;
+  ctx.font = "600 37px " + fontFamily;
   for (const paragraph of paragraphs) {
     const lines = wrapTextLines(ctx, paragraph, maxTextWidth).slice(0, 5);
     const featured = paragraph === "很高兴，这个冬天遇见你。";
     if (featured) {
-      ctx.fillStyle = "#8b6b3f";
-      ctx.font = "700 35px " + fontFamily;
+      ctx.fillStyle = "#754b1a";
+      ctx.font = "800 42px " + fontFamily;
     }
     for (const line of lines) {
       ctx.fillText(line, left, y);
-      y += 54;
+      y += 50;
     }
     if (featured) {
       const underlineY = y - 22;
@@ -364,14 +368,14 @@ export function createInsideRightSheetCanvas(
       ctx.moveTo(left, underlineY);
       ctx.lineTo(left + Math.min(maxTextWidth, ctx.measureText(paragraph).width), underlineY);
       ctx.stroke();
-      ctx.fillStyle = "#625D54";
+      ctx.fillStyle = "#2f2b25";
     }
     y += 18;
   }
 
   if (signature.trim()) {
-    ctx.fillStyle = "#6c5d53";
-    ctx.font = "italic 30px " + fontFamily;
+    ctx.fillStyle = "#3d352c";
+    ctx.font = "italic 39px " + fontFamily;
     ctx.textAlign = "right";
     ctx.fillText("\u2014 " + signature.trim(), w - 72, h - 155);
   }

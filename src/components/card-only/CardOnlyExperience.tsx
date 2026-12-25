@@ -44,7 +44,9 @@ const GIFT_SCENES: Record<GiftScene, { title: string; hint: string; src: string 
 export function CardOnlyExperience() {
   const [stage, setStage] = useState<"envelope" | "card">("envelope");
   const [open, setOpen] = useState(false);
-  const [font, setFont] = useState<keyof typeof FONT_FAMILIES>("serif");
+  // Sans is easier to read on a small phone screen. The picker still lets the
+  // recipient switch back to the serif treatment when viewing on desktop.
+  const [font, setFont] = useState<keyof typeof FONT_FAMILIES>("sans");
   const [cardReady, setCardReady] = useState(false);
   const [cardSettled, setCardSettled] = useState(false);
   const [giftScene, setGiftScene] = useState<GiftScene | null>(null);
@@ -59,6 +61,20 @@ export function CardOnlyExperience() {
   const cardHandleRef = useRef<CardHandle | null>(null);
   const cardSettledRef = useRef(false);
   const musicRefs = useRef<Record<MusicTrack, HTMLAudioElement | null>>({ letter: null, globe: null, tree: null });
+
+  // Mobile browsers only grant audio playback to a real user gesture. Retry
+  // the currently selected track on the next touch while a scene is settling.
+  const resumeSelectedMusic = useCallback(() => {
+    if (musicMutedRef.current) return;
+    // On the envelope there is no selected scene yet. Use the letter track as
+    // the unlock track so the first tap on the wax seal also unlocks audio on
+    // iOS and Android browsers.
+    const track = selectedMusicRef.current ?? "letter";
+    const target = track ? musicRefs.current[track] : null;
+    if (!target || !target.paused) return;
+    target.volume = Math.max(target.volume, 0.001);
+    void target.play().catch(() => undefined);
+  }, []);
 
   const fadeMusicTo = useCallback((track: MusicTrack | null) => {
     if (musicFadeFrame.current !== null) window.cancelAnimationFrame(musicFadeFrame.current);
@@ -237,10 +253,10 @@ export function CardOnlyExperience() {
   }, []);
 
   return (
-    <main className="card-experience" aria-label="冬日来信">
-      <audio ref={(node) => { musicRefs.current.letter = node; if (node) node.playbackRate = MUSIC_PLAYBACK_RATES.letter; }} src={publicAsset(MUSIC_TRACKS.letter)} loop preload="none" />
-      <audio ref={(node) => { musicRefs.current.globe = node; if (node) node.playbackRate = MUSIC_PLAYBACK_RATES.globe; }} src={publicAsset(MUSIC_TRACKS.globe)} loop preload="none" />
-      <audio ref={(node) => { musicRefs.current.tree = node; if (node) node.playbackRate = MUSIC_PLAYBACK_RATES.tree; }} src={publicAsset(MUSIC_TRACKS.tree)} loop preload="none" />
+    <main className="card-experience" aria-label="冬日来信" onPointerDownCapture={resumeSelectedMusic}>
+      <audio ref={(node) => { musicRefs.current.letter = node; if (node) node.playbackRate = MUSIC_PLAYBACK_RATES.letter; }} src={publicAsset(MUSIC_TRACKS.letter)} loop preload="metadata" />
+      <audio ref={(node) => { musicRefs.current.globe = node; if (node) node.playbackRate = MUSIC_PLAYBACK_RATES.globe; }} src={publicAsset(MUSIC_TRACKS.globe)} loop preload="metadata" />
+      <audio ref={(node) => { musicRefs.current.tree = node; if (node) node.playbackRate = MUSIC_PLAYBACK_RATES.tree; }} src={publicAsset(MUSIC_TRACKS.tree)} loop preload="metadata" />
       <header className="experience-header">
         <div className="wordmark"><span aria-hidden="true">✦</span> 冬日来信</div>
         <label className="font-picker">
@@ -280,7 +296,12 @@ export function CardOnlyExperience() {
             seal={{ color: "red", stamp: "star" }}
             coverSrc={CARD_ASSETS[TEMPLATE].coverSrc}
             paper="cold-press"
-            onBreak={() => { void loadCardScene().catch(() => undefined); }}
+            onBreak={() => {
+              // The seal break is a genuine touch event, so it is the most
+              // reliable place to unlock audio on mobile Safari.
+              selectMusic("letter");
+              void loadCardScene().catch(() => undefined);
+            }}
             onOpened={() => setStage("card")}
           />
         ) : (
