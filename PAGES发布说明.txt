@@ -1,0 +1,1 @@
+﻿此文件夹是完整源项目。将其中的文件提交到 GitHub 仓库 main 分支，在 Settings → Pages → Build and deployment 选择 GitHub Actions 即可发布。包含的工作流会自动适配仓库 Pages 子路径。
