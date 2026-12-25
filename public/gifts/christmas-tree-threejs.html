@@ -37,8 +37,10 @@
   @media (max-width:640px){
     .brand{ top:74px !important; }
     .brand .script{ font-size:30px; }
+  }
+  @media (max-width:900px), (pointer:coarse){
     .panel{
-      top:50%; right:max(10px, env(safe-area-inset-right)); bottom:auto; left:auto;
+      top:50%; right:10px; right:max(10px, env(safe-area-inset-right)); bottom:auto; left:auto;
       transform:translateY(-50%); flex-direction:column; flex-wrap:nowrap; align-items:center;
       gap:6px; max-width:none;
     }

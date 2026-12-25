@@ -39,7 +39,7 @@ const MUSIC_VOLUME = 0.26;
 
 const GIFT_SCENES: Record<GiftScene, { title: string; hint: string; src: string }> = {
   globe: { title: "冬日水晶球", hint: "点击打开", src: "/gifts/christmas-globe.html" },
-  tree: { title: "极光星尘圣诞树", hint: "点击点亮", src: "/gifts/christmas-tree-threejs.html" },
+  tree: { title: "极光星尘圣诞树", hint: "点击点亮", src: "/gifts/christmas-tree-threejs.html?v=mobile-side-controls-2" },
 };
 
 export function CardOnlyExperience() {
