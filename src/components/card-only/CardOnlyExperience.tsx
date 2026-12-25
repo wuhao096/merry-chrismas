@@ -57,6 +57,7 @@ export function CardOnlyExperience() {
   const cardOpenRef = useRef(false);
   const musicMutedRef = useRef(false);
   const selectedMusicRef = useRef<MusicTrack | null>(null);
+  const musicPlayingRef = useRef<Record<MusicTrack, boolean>>({ letter: false, globe: false, tree: false });
   const musicFadeFrame = useRef<number | null>(null);
   const musicTransitionRef = useRef(0);
   const cardHandleRef = useRef<CardHandle | null>(null);
@@ -114,17 +115,10 @@ export function CardOnlyExperience() {
         // A media element can reject seeking before its metadata arrives.
       }
     }
-    return audio.play().catch(() => {
-      // Some mobile browsers need an explicit load after a metadata-only
-      // element is promoted to auto. Retry immediately while the same user
-      // activation is still valid.
-      try {
-        audio.load();
-      } catch {
-        // Keep the original play error below if load is unavailable.
-      }
-      return audio.play();
-    });
+    // Call play directly in the user's pointer/click event. Calling load and
+    // then play from a rejection handler can lose that user activation on
+    // iOS, so a failed request is retried on the next real interaction.
+    return audio.play();
   }, []);
 
   const resumeSelectedMusic = useCallback(() => {
@@ -134,9 +128,11 @@ export function CardOnlyExperience() {
     // iOS and Android browsers.
     const track = selectedMusicRef.current ?? "letter";
     const target = track ? musicRefs.current[track] : null;
-    if (!target || !target.paused) return;
+    if (!target || (musicPlayingRef.current[track] && !target.paused)) return;
     target.volume = Math.max(target.volume, 0.001);
-    void startAudio(target).catch(() => undefined);
+    void startAudio(target, target.paused)
+      .then(() => { musicPlayingRef.current[track] = true; })
+      .catch(() => undefined);
   }, [startAudio]);
 
   const fadeMusicTo = useCallback((track: MusicTrack | null) => {
@@ -179,19 +175,24 @@ export function CardOnlyExperience() {
       };
       musicFadeFrame.current = window.requestAnimationFrame(tick);
     };
-    if (!target || !target.paused) {
+    const targetIsPlaying = track !== null && target !== null && musicPlayingRef.current[track] && !target.paused;
+    if (!target || targetIsPlaying) {
       beginFade();
       return;
     }
 
     target.volume = 0;
     initial.set(target, 0);
-    void startAudio(target, true)
-      .then(beginFade)
+    void startAudio(target, target.paused)
+      .then(() => {
+        if (track) musicPlayingRef.current[track] = true;
+        beginFade();
+      })
       .catch(() => {
         // Keep the previous song audible if the new file is still blocked by
         // the browser. The next real touch retries the selected track.
         if (musicTransitionRef.current !== transition) return;
+        if (track && target.paused) musicPlayingRef.current[track] = false;
         target.volume = 0;
         for (const [, audio] of entries) {
           if (audio && audio !== target && !audio.paused) audio.volume = MUSIC_VOLUME;
@@ -200,8 +201,18 @@ export function CardOnlyExperience() {
   }, [startAudio]);
 
   const selectMusic = useCallback((track: MusicTrack | null) => {
+    const alreadySelected = selectedMusicRef.current === track;
     selectedMusicRef.current = track;
-    if (!musicMutedRef.current) fadeMusicTo(track);
+    if (musicMutedRef.current) return;
+
+    // Gift entries ask for playback on pointerdown and again on click. The
+    // second call is a useful retry on mobile browsers if the first play was
+    // rejected while media was loading, but it must not restart a track that
+    // has already begun playing.
+    const target = track ? musicRefs.current[track] : null;
+    const targetIsPlaying = track !== null && target !== null && musicPlayingRef.current[track] && !target.paused;
+    if (alreadySelected && targetIsPlaying) return;
+    fadeMusicTo(track);
   }, [fadeMusicTo]);
 
   const toggleMusic = useCallback(() => {
@@ -338,10 +349,15 @@ export function CardOnlyExperience() {
   }, []);
 
   return (
-    <main className="card-experience" aria-label="冬日来信" onPointerDownCapture={resumeSelectedMusic}>
-      <audio ref={(node) => { musicRefs.current.letter = node; if (node) node.playbackRate = MUSIC_PLAYBACK_RATES.letter; }} src={publicAsset(MUSIC_TRACKS.letter)} loop preload="metadata" />
-      <audio ref={(node) => { musicRefs.current.globe = node; if (node) node.playbackRate = MUSIC_PLAYBACK_RATES.globe; }} src={publicAsset(MUSIC_TRACKS.globe)} loop preload="metadata" />
-      <audio ref={(node) => { musicRefs.current.tree = node; if (node) node.playbackRate = MUSIC_PLAYBACK_RATES.tree; }} src={publicAsset(MUSIC_TRACKS.tree)} loop preload="metadata" />
+    <main className="card-experience" aria-label="冬日来信" onPointerDownCapture={(event) => {
+        // Gift buttons start their own track in pointerdown, which is the most
+        // reliable mobile user gesture. Do not resume the letter track first.
+        const target = event.target as HTMLElement;
+        if (!target.closest("[data-music-track]")) resumeSelectedMusic();
+      }}>
+      <audio ref={(node) => { musicRefs.current.letter = node; if (node) node.playbackRate = MUSIC_PLAYBACK_RATES.letter; }} onPlaying={() => { musicPlayingRef.current.letter = true; }} onPause={() => { musicPlayingRef.current.letter = false; }} src={publicAsset(MUSIC_TRACKS.letter)} loop preload="metadata" />
+      <audio ref={(node) => { musicRefs.current.globe = node; if (node) node.playbackRate = MUSIC_PLAYBACK_RATES.globe; }} onPlaying={() => { musicPlayingRef.current.globe = true; }} onPause={() => { musicPlayingRef.current.globe = false; }} src={publicAsset(MUSIC_TRACKS.globe)} loop preload="metadata" />
+      <audio ref={(node) => { musicRefs.current.tree = node; if (node) node.playbackRate = MUSIC_PLAYBACK_RATES.tree; }} onPlaying={() => { musicPlayingRef.current.tree = true; }} onPause={() => { musicPlayingRef.current.tree = false; }} src={publicAsset(MUSIC_TRACKS.tree)} loop preload="metadata" />
       <header className="experience-header">
         <div className="wordmark"><span aria-hidden="true">✦</span> 冬日来信</div>
         <label className="font-picker">
@@ -430,6 +446,7 @@ export function CardOnlyExperience() {
             <button
               type="button"
               className="gift-entry gift-entry-globe"
+              data-music-track="globe"
               style={{
                 left: giftLayout.globe.left,
                 top: giftLayout.globe.top,
@@ -439,6 +456,10 @@ export function CardOnlyExperience() {
                 transform: `matrix(${giftLayout.globe.matrix.join(",")})`,
                 transformOrigin: "top left",
                 pointerEvents: giftLayout.globe.opacity > 0.28 ? "auto" : "none",
+              }}
+              onPointerDown={() => selectMusic("globe")}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") selectMusic("globe");
               }}
               onClick={() => { selectMusic("globe"); setGiftClosing(false); setGiftScene("globe"); }}
             >
@@ -452,6 +473,7 @@ export function CardOnlyExperience() {
             <button
               type="button"
               className="gift-entry gift-entry-tree"
+              data-music-track="tree"
               style={{
                 left: giftLayout.tree.left,
                 top: giftLayout.tree.top,
@@ -461,6 +483,10 @@ export function CardOnlyExperience() {
                 transform: `matrix(${giftLayout.tree.matrix.join(",")})`,
                 transformOrigin: "top left",
                 pointerEvents: giftLayout.tree.opacity > 0.28 ? "auto" : "none",
+              }}
+              onPointerDown={() => selectMusic("tree")}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") selectMusic("tree");
               }}
               onClick={() => { selectMusic("tree"); setGiftClosing(false); setGiftScene("tree"); }}
             >
